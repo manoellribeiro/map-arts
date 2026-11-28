@@ -66,6 +66,7 @@ class CreateNewMapArtViewModel @Inject constructor(
     private var currentSketchArtType: SketchArtType? = null
     private var currentColorPalette: ColorPaletteEntity? = null
     private var generateMapArtJob: Job? = null
+    private var printArtJob: Job? = null
 
     fun startToGenerateMapArt(
         directory: File,
@@ -186,8 +187,23 @@ class CreateNewMapArtViewModel @Inject constructor(
             .joinToString(", ")
     }
 
-    fun printArt(mapBitmap: Bitmap) = viewModelScope.launch {
-        printerService.printBitmap(mapBitmap)
+    fun printArt(mapBitmap: Bitmap) {
+        if (printArtJob?.isActive == true) return
+        printArtJob = viewModelScope.launch {
+            try {
+                emitNewState(CreateNewMapArtUiState.ActionButtonLoading)
+                printerService.connect()
+                printerService.printBitmap(mapBitmap)
+                emitNewState(CreateNewMapArtUiState.PrintFinished)
+            } catch (failure: Failure) {
+                emitNewState(CreateNewMapArtUiState.PrintError(failure))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                errorLogger.logNonFatal(e, "CreateNewMapArtViewModel.printArt")
+                emitNewState(CreateNewMapArtUiState.PrintError(UnknownErrorFailure(originalExceptionMessage = e.message)))
+            }
+        }
     }
 
     fun saveArt(

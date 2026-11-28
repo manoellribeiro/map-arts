@@ -24,6 +24,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.flowWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.snackbar.Snackbar
 import dagger.hilt.android.AndroidEntryPoint
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -120,6 +121,8 @@ class CreateNewMapArtActivity: AppCompatActivity() {
                         CreateNewMapArtUiState.Idle -> Unit
                         is CreateNewMapArtUiState.Loading -> handleLoadingState(state.loadingMessageId)
                         CreateNewMapArtUiState.ActionButtonLoading -> handleActionButtonLoadingState()
+                        CreateNewMapArtUiState.PrintFinished -> binding.actionMB.disableLoadingState()
+                        is CreateNewMapArtUiState.PrintError -> handlePrintErrorState(state.failure)
                     }
                 }
         }
@@ -175,6 +178,13 @@ class CreateNewMapArtActivity: AppCompatActivity() {
         loadingMessageTV.gone()
         usernameInfoContainerLL.gone()
         colorPaletteTV.gone()
+    }
+
+    private fun handlePrintErrorState(failure: Failure) = with(binding) {
+        actionMB.disableLoadingState()
+        Snackbar.make(root, failure.messageToBeDisplayedToUserId, Snackbar.LENGTH_LONG)
+            .setAnchorView(actionMB)
+            .show()
     }
 
     private fun handleLoadingState(

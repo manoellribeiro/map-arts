@@ -12,11 +12,13 @@ import io.mockk.mockk
 import io.mockk.mockkStatic
 import io.mockk.runs
 import io.mockk.slot
-import io.mockk.unmockkStatic
+import io.mockk.unmockkAll
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import manoellribeiro.dev.martp.R
@@ -24,6 +26,7 @@ import manoellribeiro.dev.martp.core.logging.ErrorLogger
 import manoellribeiro.dev.martp.core.models.failures.LocationDisabledFailure
 import manoellribeiro.dev.martp.core.models.failures.LocationPermissionNotGrantedFailure
 import manoellribeiro.dev.martp.core.models.failures.UnknownErrorFailure
+import manoellribeiro.dev.martp.infra.MainDispatcherExtension
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertSame
@@ -31,8 +34,11 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.extension.ExtendWith
+import java.util.concurrent.Executor
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@ExtendWith(MainDispatcherExtension::class)
 class PlatformLocationServiceTest {
 
     private lateinit var locationService: PlatformLocationService
@@ -46,7 +52,6 @@ class PlatformLocationServiceTest {
         locationManager = mockk()
         errorLogger = mockk()
         listenerSlot = slot()
-        every { LocationManagerCompat.removeUpdates(locationManager, any()) } just runs
 
         locationService = PlatformLocationService(
             locationManager = locationManager,
@@ -56,10 +61,15 @@ class PlatformLocationServiceTest {
 
     @AfterEach
     fun tearDown() {
-        unmockkStatic(LocationManagerCompat::class)
+        unmockkAll()
+    }
+
+    private fun givenLocationUpdatesCanBeRemoved() {
+        every { LocationManagerCompat.removeUpdates(locationManager, any()) } just runs
     }
 
     private fun givenLocationEnabledWithProviders(vararg providers: String) {
+        givenLocationUpdatesCanBeRemoved()
         every { LocationManagerCompat.isLocationEnabled(locationManager) } returns true
         every { locationManager.getProviders(true) } returns providers.toList()
     }
@@ -73,20 +83,22 @@ class PlatformLocationServiceTest {
         } just runs
     }
 
-    // Answers the first location request with the given location as soon as it is made
+    // Answers every location request with the given location through the executor of the request
     private fun givenLocationRequestAnswers(location: Location) {
+        val executorSlot = slot<Executor>()
         every {
             LocationManagerCompat.requestLocationUpdates(
-                locationManager, any<String>(), any<LocationRequestCompat>(), any(), capture(listenerSlot)
+                locationManager, any<String>(), any<LocationRequestCompat>(), capture(executorSlot), capture(listenerSlot)
             )
         } answers {
-            listenerSlot.captured.onLocationChanged(location)
+            executorSlot.captured.execute { listenerSlot.captured.onLocationChanged(location) }
         }
     }
 
     @Test
     fun `if location is disabled should throw a LocationDisabledFailure without requesting or logging`() = runTest {
         // Given
+        givenLocationUpdatesCanBeRemoved()
         every { LocationManagerCompat.isLocationEnabled(locationManager) } returns false
 
         // When
@@ -95,6 +107,7 @@ class PlatformLocationServiceTest {
         }
 
         // Then
+        assertEquals("Location is disabled on the device", failure.message)
         assertEquals(R.string.location_permission_not_granted_failure_error, failure.messageToBeDisplayedToUserId)
         verify(exactly = 0) { locationManager.getProviders(any<Boolean>()) }
         verify(exactly = 0) {
@@ -146,6 +159,26 @@ class PlatformLocationServiceTest {
     }
 
     @Test
+    fun `if only gps is enabled should request updates only from gps`() = runTest {
+        // Given
+        val fakeGpsLocation = mockk<Location>()
+        givenLocationEnabledWithProviders("gps")
+        givenLocationRequestAnswers(fakeGpsLocation)
+
+        // When
+        val location = locationService.getCurrentLocation()
+
+        // Then
+        assertSame(fakeGpsLocation, location)
+        verify(exactly = 1) {
+            LocationManagerCompat.requestLocationUpdates(locationManager, "gps", any<LocationRequestCompat>(), any(), any<LocationListenerCompat>())
+        }
+        verify(exactly = 1) {
+            LocationManagerCompat.requestLocationUpdates(any(), any<String>(), any<LocationRequestCompat>(), any(), any<LocationListenerCompat>())
+        }
+    }
+
+    @Test
     fun `if a provider returns a location should return it and stop the location updates`() = runTest {
         // Given
         val fakeLocation = mockk<Location>()
@@ -180,7 +213,7 @@ class PlatformLocationServiceTest {
     }
 
     @Test
-    fun `if no provider returns a location before the timeout should log, throw a LocationDisabledFailure and stop the location updates`() = runTest {
+    fun `if no provider returns a location in 120 seconds should log, throw a LocationDisabledFailure and stop the location updates`() = runTest {
         // Given
         givenLocationEnabledWithProviders("network", "gps")
         givenLocationRequestsAreAccepted()
@@ -194,11 +227,29 @@ class PlatformLocationServiceTest {
         }
 
         // Then
+        assertEquals(120_000L, currentTime)
         assertEquals(R.string.location_permission_not_granted_failure_error, failure.messageToBeDisplayedToUserId)
         verify(exactly = 1) {
             errorLogger.logNonFatal(ofType<IllegalStateException>(), "PlatformLocationService.getCurrentLocation")
         }
         verify(exactly = 1) { LocationManagerCompat.removeUpdates(locationManager, listenerSlot.captured) }
+    }
+
+    @Test
+    fun `if a provider returns a location right before the timeout should return it`() = runTest {
+        // Given
+        val fakeLateLocation = mockk<Location>()
+        givenLocationEnabledWithProviders("gps")
+        givenLocationRequestsAreAccepted()
+
+        // When
+        val result = async { locationService.getCurrentLocation() }
+        advanceTimeBy(119_999L)
+        listenerSlot.captured.onLocationChanged(fakeLateLocation)
+
+        // Then
+        assertSame(fakeLateLocation, result.await())
+        verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
     }
 
     @Test
@@ -223,7 +274,31 @@ class PlatformLocationServiceTest {
 
         // Then
         assertEquals(fakeErrorMessage, failure.message)
+        assertEquals(R.string.location_permission_not_granted_failure_error, failure.messageToBeDisplayedToUserId)
         verify(exactly = 1) { errorLogger.logNonFatal(fakeSecurityException, "PlatformLocationService.getCurrentLocation") }
+    }
+
+    @Test
+    fun `if the request of the second provider throws should stop the location updates of the first one`() = runTest {
+        // Given
+        val fakeException = SecurityException("fake gps permission error")
+        givenLocationEnabledWithProviders("network", "gps")
+        givenLocationRequestsAreAccepted()
+        every {
+            LocationManagerCompat.requestLocationUpdates(
+                locationManager, "gps", any<LocationRequestCompat>(), any(), any<LocationListenerCompat>()
+            )
+        } throws fakeException
+        every { errorLogger.logNonFatal(any(), any()) } just runs
+
+        // When
+        assertThrows<LocationPermissionNotGrantedFailure> {
+            locationService.getCurrentLocation()
+        }
+
+        // Then
+        verify(exactly = 1) { LocationManagerCompat.removeUpdates(locationManager, listenerSlot.captured) }
+        verify(exactly = 1) { errorLogger.logNonFatal(fakeException, "PlatformLocationService.getCurrentLocation") }
     }
 
     @Test

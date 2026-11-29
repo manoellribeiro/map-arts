@@ -9,6 +9,7 @@ import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.verify
 import kotlinx.coroutines.test.runTest
+import manoellribeiro.dev.martp.infra.MainDispatcherExtension
 import manoellribeiro.dev.martp.printerhardware.models.failures.SmartPosPrinterOutOfPaperFailure
 import manoellribeiro.dev.martp.printerhardware.services.SmartPosPrinterService
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -18,7 +19,9 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.extension.ExtendWith
 
+@ExtendWith(MainDispatcherExtension::class)
 class SunmiMapArtPrinterServiceTest {
 
     private lateinit var mapArtPrinterService: SunmiMapArtPrinterService
@@ -31,26 +34,44 @@ class SunmiMapArtPrinterServiceTest {
     }
 
     @Test
-    fun `isAvailable should be true`() {
+    fun `if the app has the smart pos printer should be available`() {
+        // Given
+        // When
+        val isAvailable = mapArtPrinterService.isAvailable
+
         // Then
-        assertTrue(mapArtPrinterService.isAvailable)
+        assertTrue(isAvailable)
     }
 
     @Test
-    fun `printableWidthPixels should return the paper width of the smart pos printer service`() {
+    fun `if the smart pos printer service has a paper width should return it as printableWidthPixels`() {
         // Given
-        every { smartPosPrinterService.paperWidthPixels } returns 384
+        val fakePaperWidthPixels = 576
+        every { smartPosPrinterService.paperWidthPixels } returns fakePaperWidthPixels
 
         // When
         val printableWidthPixels = mapArtPrinterService.printableWidthPixels
 
         // Then
-        assertEquals(384, printableWidthPixels)
+        assertEquals(fakePaperWidthPixels, printableWidthPixels)
         verify(exactly = 1) { smartPosPrinterService.paperWidthPixels }
     }
 
     @Test
-    fun `isConnected should return the value of the smart pos printer service`() {
+    fun `if the smart pos printer service is connected should return true on isConnected`() {
+        // Given
+        every { smartPosPrinterService.isConnected() } returns true
+
+        // When
+        val isConnected = mapArtPrinterService.isConnected()
+
+        // Then
+        assertTrue(isConnected)
+        verify(exactly = 1) { smartPosPrinterService.isConnected() }
+    }
+
+    @Test
+    fun `if the smart pos printer service is not connected should return false on isConnected`() {
         // Given
         every { smartPosPrinterService.isConnected() } returns false
 
@@ -63,7 +84,7 @@ class SunmiMapArtPrinterServiceTest {
     }
 
     @Test
-    fun `connect should return the result of the smart pos printer service`() = runTest {
+    fun `if the smart pos printer service connects should return true on connect`() = runTest {
         // Given
         coEvery { smartPosPrinterService.connect() } returns true
 
@@ -76,7 +97,20 @@ class SunmiMapArtPrinterServiceTest {
     }
 
     @Test
-    fun `printBitmap should print the same bitmap with the smart pos printer service`() = runTest {
+    fun `if the smart pos printer service does not connect should return false on connect`() = runTest {
+        // Given
+        coEvery { smartPosPrinterService.connect() } returns false
+
+        // When
+        val isConnected = mapArtPrinterService.connect()
+
+        // Then
+        assertFalse(isConnected)
+        coVerify(exactly = 1) { smartPosPrinterService.connect() }
+    }
+
+    @Test
+    fun `if printBitmap is called should print the same bitmap with the smart pos printer service`() = runTest {
         // Given
         val fakeBitmap = mockk<Bitmap>()
         coEvery { smartPosPrinterService.printBitmap(fakeBitmap) } just runs
@@ -89,7 +123,7 @@ class SunmiMapArtPrinterServiceTest {
     }
 
     @Test
-    fun `if the smart pos printer service throws a failure printBitmap should rethrow it unchanged`() = runTest {
+    fun `if the smart pos printer service throws a failure should rethrow it unchanged on printBitmap`() = runTest {
         // Given
         val fakeBitmap = mockk<Bitmap>()
         val fakeFailure = SmartPosPrinterOutOfPaperFailure(originalExceptionMessage = "fake out of paper")
@@ -102,5 +136,6 @@ class SunmiMapArtPrinterServiceTest {
 
         // Then
         assertSame(fakeFailure, failure)
+        coVerify(exactly = 1) { smartPosPrinterService.printBitmap(fakeBitmap) }
     }
 }

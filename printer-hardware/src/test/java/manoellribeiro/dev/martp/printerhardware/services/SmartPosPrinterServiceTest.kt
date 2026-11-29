@@ -2,11 +2,14 @@ package manoellribeiro.dev.martp.printerhardware.services
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.os.IBinder
 import android.os.RemoteException
+import com.sunmi.peripheral.printer.InnerPrinterCallback
 import com.sunmi.peripheral.printer.InnerPrinterException
 import com.sunmi.peripheral.printer.InnerPrinterManager
 import com.sunmi.peripheral.printer.InnerResultCallback
 import com.sunmi.peripheral.printer.SunmiPrinterService
+import io.mockk.CapturingSlot
 import io.mockk.every
 import io.mockk.just
 import io.mockk.mockk
@@ -16,11 +19,15 @@ import io.mockk.verify
 import io.mockk.verifyOrder
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import manoellribeiro.dev.martp.core.logging.ErrorLogger
+import manoellribeiro.dev.martp.printerhardware.R
+import manoellribeiro.dev.martp.printerhardware.infra.MainDispatcherExtension
 import manoellribeiro.dev.martp.printerhardware.models.failures.SmartPosPrinterNotConnectedFailure
 import manoellribeiro.dev.martp.printerhardware.models.failures.SmartPosPrinterOutOfPaperFailure
 import manoellribeiro.dev.martp.printerhardware.models.failures.SmartPosPrintingFailure
@@ -30,10 +37,13 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
+import org.junit.jupiter.api.extension.ExtendWith
 
 @OptIn(ExperimentalCoroutinesApi::class)
+@ExtendWith(MainDispatcherExtension::class)
 class SmartPosPrinterServiceTest {
 
+    private lateinit var service: SmartPosPrinterService
     private lateinit var context: Context
     private lateinit var errorLogger: ErrorLogger
     private lateinit var printerManager: InnerPrinterManager
@@ -47,24 +57,24 @@ class SmartPosPrinterServiceTest {
         printerManager = mockk()
         fakeSunmiPrinterService = mockk()
         fakeMapBitmap = mockk()
-    }
 
-    private fun TestScope.createService(): SmartPosPrinterService {
-        return SmartPosPrinterService(
+        service = SmartPosPrinterService(
             context = context,
             errorLogger = errorLogger,
             printerManager = printerManager,
-            ioDispatcher = StandardTestDispatcher(testScheduler)
+            ioDispatcher = UnconfinedTestDispatcher()
         )
     }
 
-    private fun connectServiceWithPrinter(service: SmartPosPrinterService) {
+    private fun givenServiceIsConnectedToPrinter() {
         every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns true
         service.onPrinterConnected(fakeSunmiPrinterService)
     }
 
     // Records the print commands and answers the commit with the given callback call
-    private fun givenPrinterReadyAndCommitAnswers(answer: (InnerResultCallback) -> Unit) {
+    private fun givenPrinterReadyAndCommitAnswers(
+        answer: (InnerResultCallback) -> Unit
+    ): CapturingSlot<InnerResultCallback> {
         val callbackSlot = slot<InnerResultCallback>()
         every { fakeSunmiPrinterService.updatePrinterState() } returns 1
         every { fakeSunmiPrinterService.enterPrinterBuffer(true) } just runs
@@ -73,13 +83,25 @@ class SmartPosPrinterServiceTest {
         every { fakeSunmiPrinterService.exitPrinterBufferWithCallback(true, capture(callbackSlot)) } answers {
             answer(callbackSlot.captured)
         }
+        return callbackSlot
+    }
+
+    // region connect
+
+    @Test
+    fun `if connect was never called should report not connected`() {
+        // Given
+        // When
+        val isConnected = service.isConnected()
+
+        // Then
+        assertFalse(isConnected)
     }
 
     @Test
     fun `if printer is already connected should return true without binding`() = runTest {
         // Given
-        val service = createService()
-        connectServiceWithPrinter(service)
+        givenServiceIsConnectedToPrinter()
 
         // When
         val isConnected = service.connect()
@@ -90,9 +112,8 @@ class SmartPosPrinterServiceTest {
     }
 
     @Test
-    fun `if bindService returns false should return false`() = runTest {
+    fun `if bindService returns false should return false without waiting for the timeout`() = runTest {
         // Given
-        val service = createService()
         every { printerManager.bindService(context, any()) } returns false
 
         // When
@@ -100,29 +121,65 @@ class SmartPosPrinterServiceTest {
 
         // Then
         assertFalse(isConnected)
+        assertFalse(service.isConnected())
+        assertEquals(0L, currentTime)
         verify(exactly = 1) { printerManager.bindService(context, any()) }
     }
 
     @Test
-    fun `if bindService throws InnerPrinterException should log it and return false`() = runTest {
+    fun `if bindService returned false should bind again on the next connect`() = runTest {
         // Given
-        val service = createService()
+        every { printerManager.bindService(context, any()) } returnsMany listOf(false, true)
+        every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns true
+        service.connect()
+
+        // When
+        val connection = async { service.connect() }
+        runCurrent()
+        service.onPrinterConnected(fakeSunmiPrinterService)
+
+        // Then
+        assertTrue(connection.await())
+        verify(exactly = 2) { printerManager.bindService(context, any()) }
+    }
+
+    @Test
+    fun `if bindService throws InnerPrinterException should log it and return false without waiting for the timeout`() = runTest {
+        // Given
         val fakeException = InnerPrinterException("fake bind error")
         every { printerManager.bindService(context, any()) } throws fakeException
-        every { errorLogger.logNonFatal(fakeException, "SmartPosPrinterService.connect") } just runs
+        every { errorLogger.logNonFatal(any(), any()) } just runs
 
         // When
         val isConnected = service.connect()
 
         // Then
         assertFalse(isConnected)
+        assertEquals(0L, currentTime)
         verify(exactly = 1) { errorLogger.logNonFatal(fakeException, "SmartPosPrinterService.connect") }
+    }
+
+    @Test
+    fun `if bindService threw InnerPrinterException should bind again on the next connect`() = runTest {
+        // Given
+        every { printerManager.bindService(context, any()) } throws InnerPrinterException("fake first bind error") andThen true
+        every { errorLogger.logNonFatal(any(), any()) } just runs
+        every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns true
+        service.connect()
+
+        // When
+        val connection = async { service.connect() }
+        runCurrent()
+        service.onPrinterConnected(fakeSunmiPrinterService)
+
+        // Then
+        assertTrue(connection.await())
+        verify(exactly = 2) { printerManager.bindService(context, any()) }
     }
 
     @Test
     fun `if connected service has a printer should return true`() = runTest {
         // Given
-        val service = createService()
         every { printerManager.bindService(context, any()) } returns true
         every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns true
 
@@ -137,9 +194,30 @@ class SmartPosPrinterServiceTest {
     }
 
     @Test
-    fun `if connected service has no printer should return false`() = runTest {
+    fun `if the bound service connects should return true and report not connected after it disconnects`() = runTest {
         // Given
-        val service = createService()
+        val fakeBinder = mockk<IBinder>()
+        val connectionCallbackSlot = slot<InnerPrinterCallback>()
+        every { fakeBinder.queryLocalInterface(any()) } returns fakeSunmiPrinterService
+        every { printerManager.bindService(context, capture(connectionCallbackSlot)) } returns true
+        every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns true
+
+        // When
+        val connection = async { service.connect() }
+        runCurrent()
+        connectionCallbackSlot.captured.onServiceConnected(null, fakeBinder)
+        val isConnectedAfterConnection = service.isConnected()
+        connectionCallbackSlot.captured.onServiceDisconnected(null)
+
+        // Then
+        assertTrue(connection.await())
+        assertTrue(isConnectedAfterConnection)
+        assertFalse(service.isConnected())
+    }
+
+    @Test
+    fun `if connected service has no printer should return false without waiting for the timeout`() = runTest {
+        // Given
         every { printerManager.bindService(context, any()) } returns true
         every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns false
 
@@ -151,12 +229,12 @@ class SmartPosPrinterServiceTest {
         // Then
         assertFalse(connection.await())
         assertFalse(service.isConnected())
+        assertEquals(0L, currentTime)
     }
 
     @Test
-    fun `if connected service is null should return false`() = runTest {
+    fun `if connected service is null should return false without waiting for the timeout`() = runTest {
         // Given
-        val service = createService()
         every { printerManager.bindService(context, any()) } returns true
 
         // When
@@ -167,17 +245,17 @@ class SmartPosPrinterServiceTest {
         // Then
         assertFalse(connection.await())
         assertFalse(service.isConnected())
+        assertEquals(0L, currentTime)
         verify(exactly = 0) { printerManager.hasPrinter(any()) }
     }
 
     @Test
-    fun `if checking for a printer throws InnerPrinterException should log it and return false`() = runTest {
+    fun `if checking for a printer throws InnerPrinterException should log it and return false without waiting for the timeout`() = runTest {
         // Given
-        val service = createService()
         val fakeException = InnerPrinterException("fake hasPrinter error")
         every { printerManager.bindService(context, any()) } returns true
         every { printerManager.hasPrinter(fakeSunmiPrinterService) } throws fakeException
-        every { errorLogger.logNonFatal(fakeException, "SmartPosPrinterService.onPrinterConnected") } just runs
+        every { errorLogger.logNonFatal(any(), any()) } just runs
 
         // When
         val connection = async { service.connect() }
@@ -186,13 +264,14 @@ class SmartPosPrinterServiceTest {
 
         // Then
         assertFalse(connection.await())
+        assertFalse(service.isConnected())
+        assertEquals(0L, currentTime)
         verify(exactly = 1) { errorLogger.logNonFatal(fakeException, "SmartPosPrinterService.onPrinterConnected") }
     }
 
     @Test
     fun `if connect is called while another connection is pending should bind only once and both receive the result`() = runTest {
         // Given
-        val service = createService()
         every { printerManager.bindService(context, any()) } returns true
         every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns true
 
@@ -209,9 +288,43 @@ class SmartPosPrinterServiceTest {
     }
 
     @Test
-    fun `if the service never connects should return false after the timeout`() = runTest {
+    fun `if a pending connect is cancelled should keep the connection for the other pending connect`() = runTest {
         // Given
-        val service = createService()
+        every { printerManager.bindService(context, any()) } returns true
+        every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns true
+        val cancelledConnection = async { service.connect() }
+        val remainingConnection = async { service.connect() }
+        runCurrent()
+
+        // When
+        cancelledConnection.cancel()
+        runCurrent()
+        service.onPrinterConnected(fakeSunmiPrinterService)
+
+        // Then
+        assertTrue(cancelledConnection.isCancelled)
+        assertTrue(remainingConnection.await())
+        verify(exactly = 1) { printerManager.bindService(context, any()) }
+    }
+
+    @Test
+    fun `if the printer disconnects while connecting should return false without waiting for the timeout`() = runTest {
+        // Given
+        every { printerManager.bindService(context, any()) } returns true
+
+        // When
+        val connection = async { service.connect() }
+        runCurrent()
+        service.onPrinterDisconnected()
+
+        // Then
+        assertFalse(connection.await())
+        assertEquals(0L, currentTime)
+    }
+
+    @Test
+    fun `if the service never connects should return false after 5 seconds`() = runTest {
+        // Given
         every { printerManager.bindService(context, any()) } returns true
 
         // When
@@ -220,31 +333,102 @@ class SmartPosPrinterServiceTest {
         // Then
         assertFalse(isConnected)
         assertFalse(service.isConnected())
+        assertEquals(5_000L, currentTime)
     }
 
     @Test
-    fun `if printer disconnects should report not connected`() = runTest {
+    fun `if the service connects right before the timeout should return true`() = runTest {
         // Given
-        val service = createService()
-        connectServiceWithPrinter(service)
+        every { printerManager.bindService(context, any()) } returns true
+        every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns true
 
         // When
-        service.onPrinterDisconnected()
+        val connection = async { service.connect() }
+        advanceTimeBy(4_999L)
+        service.onPrinterConnected(fakeSunmiPrinterService)
+
+        // Then
+        assertTrue(connection.await())
+    }
+
+    @Test
+    fun `if the service connects after the timeout should report connected and not bind again`() = runTest {
+        // Given
+        every { printerManager.bindService(context, any()) } returns true
+        every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns true
+        val isConnectedBeforeTimeout = service.connect()
+
+        // When
+        service.onPrinterConnected(fakeSunmiPrinterService)
+        val isConnectedAfterTimeout = service.connect()
+
+        // Then
+        assertFalse(isConnectedBeforeTimeout)
+        assertTrue(isConnectedAfterTimeout)
+        verify(exactly = 1) { printerManager.bindService(context, any()) }
+    }
+
+    @Test
+    fun `if the service reconnects without a printer should report not connected`() {
+        // Given
+        givenServiceIsConnectedToPrinter()
+        every { printerManager.hasPrinter(fakeSunmiPrinterService) } returns false
+
+        // When
+        service.onPrinterConnected(fakeSunmiPrinterService)
 
         // Then
         assertFalse(service.isConnected())
     }
 
     @Test
-    fun `if printer is not connected should throw SmartPosPrinterNotConnectedFailure and not call the printer`() = runTest {
+    fun `if printer disconnected should bind again on the next connect`() = runTest {
         // Given
-        val service = createService()
+        every { printerManager.bindService(context, any()) } returns true
+        givenServiceIsConnectedToPrinter()
+        service.onPrinterDisconnected()
 
         // When
+        val connection = async { service.connect() }
+        runCurrent()
+        service.onPrinterConnected(fakeSunmiPrinterService)
+
         // Then
+        assertTrue(connection.await())
+        verify(exactly = 1) { printerManager.bindService(context, any()) }
+    }
+
+    // endregion
+
+    // region printBitmap
+
+    @Test
+    fun `if printer is not connected should throw SmartPosPrinterNotConnectedFailure, not call the printer and not log`() = runTest {
+        // Given
+        // When
+        val failure = assertThrows<SmartPosPrinterNotConnectedFailure> {
+            service.printBitmap(fakeMapBitmap)
+        }
+
+        // Then
+        assertEquals(R.string.smart_pos_printer_not_connected_failure, failure.messageToBeDisplayedToUserId)
+        verify(exactly = 0) { fakeSunmiPrinterService.updatePrinterState() }
+        verify(exactly = 0) { fakeSunmiPrinterService.printBitmap(any(), any()) }
+        verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
+    }
+
+    @Test
+    fun `if printer disconnected before printing should throw SmartPosPrinterNotConnectedFailure and not call the printer`() = runTest {
+        // Given
+        givenServiceIsConnectedToPrinter()
+        service.onPrinterDisconnected()
+
+        // When
         assertThrows<SmartPosPrinterNotConnectedFailure> {
             service.printBitmap(fakeMapBitmap)
         }
+
+        // Then
         verify(exactly = 0) { fakeSunmiPrinterService.updatePrinterState() }
         verify(exactly = 0) { fakeSunmiPrinterService.printBitmap(any(), any()) }
     }
@@ -252,8 +436,7 @@ class SmartPosPrinterServiceTest {
     @Test
     fun `if printer is ready and print result is success should enter buffer, print bitmap, wrap lines and commit in order`() = runTest {
         // Given
-        val service = createService()
-        connectServiceWithPrinter(service)
+        givenServiceIsConnectedToPrinter()
         givenPrinterReadyAndCommitAnswers { callback -> callback.onPrintResult(0, null) }
 
         // When
@@ -268,113 +451,177 @@ class SmartPosPrinterServiceTest {
             fakeSunmiPrinterService.exitPrinterBufferWithCallback(true, any())
         }
         verify(exactly = 1) { fakeSunmiPrinterService.printBitmap(fakeMapBitmap, null) }
+        verify(exactly = 1) { fakeSunmiPrinterService.exitPrinterBufferWithCallback(true, any()) }
+        verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
+    }
+
+    @Test
+    fun `if the print commands are accepted should keep waiting until the print result arrives`() = runTest {
+        // Given
+        givenServiceIsConnectedToPrinter()
+        val callbackSlot = givenPrinterReadyAndCommitAnswers { callback ->
+            callback.onRunResult(true)
+            callback.onReturnString("fake return")
+        }
+
+        // When
+        val printing = async { service.printBitmap(fakeMapBitmap) }
+        advanceTimeBy(29_999L)
+        val isPrintingBeforeResult = printing.isActive
+        callbackSlot.captured.onPrintResult(0, null)
+        printing.await()
+
+        // Then
+        assertTrue(isPrintingBeforeResult)
+        verify(exactly = 1) { fakeSunmiPrinterService.printBitmap(fakeMapBitmap, null) }
+        verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
     }
 
     @Test
     fun `if printer is out of paper should throw SmartPosPrinterOutOfPaperFailure, not print and not log`() = runTest {
         // Given
-        val service = createService()
-        connectServiceWithPrinter(service)
+        givenServiceIsConnectedToPrinter()
         every { fakeSunmiPrinterService.updatePrinterState() } returns 4
 
         // When
-        // Then
-        assertThrows<SmartPosPrinterOutOfPaperFailure> {
+        val failure = assertThrows<SmartPosPrinterOutOfPaperFailure> {
             service.printBitmap(fakeMapBitmap)
         }
+
+        // Then
+        assertEquals(R.string.smart_pos_printer_out_of_paper_failure, failure.messageToBeDisplayedToUserId)
+        verify(exactly = 0) { fakeSunmiPrinterService.enterPrinterBuffer(any()) }
         verify(exactly = 0) { fakeSunmiPrinterService.printBitmap(any(), any()) }
         verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
     }
 
     @Test
-    fun `if printer state is not normal should throw SmartPosPrintingFailure and log it`() = runTest {
+    fun `if printer state is not normal should log and throw SmartPosPrintingFailure with the state and not print`() = runTest {
         // Given
-        val service = createService()
-        connectServiceWithPrinter(service)
+        givenServiceIsConnectedToPrinter()
         every { fakeSunmiPrinterService.updatePrinterState() } returns 6
-        every { errorLogger.logNonFatal(any<SmartPosPrintingFailure>(), "SmartPosPrinterService.printBitmap") } just runs
+        every { errorLogger.logNonFatal(any(), any()) } just runs
 
         // When
-        // Then
-        assertThrows<SmartPosPrintingFailure> {
+        val failure = assertThrows<SmartPosPrintingFailure> {
             service.printBitmap(fakeMapBitmap)
         }
+
+        // Then
+        assertEquals("Printer state 6", failure.message)
+        assertEquals(R.string.smart_pos_printing_failure, failure.messageToBeDisplayedToUserId)
+        verify(exactly = 0) { fakeSunmiPrinterService.enterPrinterBuffer(any()) }
         verify(exactly = 0) { fakeSunmiPrinterService.printBitmap(any(), any()) }
-        verify(exactly = 1) { errorLogger.logNonFatal(any<SmartPosPrintingFailure>(), "SmartPosPrinterService.printBitmap") }
+        verify(exactly = 1) { errorLogger.logNonFatal(failure, "SmartPosPrinterService.printBitmap") }
     }
 
     @Test
-    fun `if print result is not success should throw SmartPosPrintingFailure and log it`() = runTest {
+    fun `if print result is not success should log and throw SmartPosPrintingFailure with its code and message`() = runTest {
         // Given
-        val service = createService()
-        connectServiceWithPrinter(service)
+        givenServiceIsConnectedToPrinter()
         givenPrinterReadyAndCommitAnswers { callback -> callback.onPrintResult(1, "fake print error") }
-        every { errorLogger.logNonFatal(any<SmartPosPrintingFailure>(), "SmartPosPrinterService.printBitmap") } just runs
+        every { errorLogger.logNonFatal(any(), any()) } just runs
 
         // When
-        // Then
-        assertThrows<SmartPosPrintingFailure> {
+        val failure = assertThrows<SmartPosPrintingFailure> {
             service.printBitmap(fakeMapBitmap)
         }
-        verify(exactly = 1) { errorLogger.logNonFatal(any<SmartPosPrintingFailure>(), "SmartPosPrinterService.printBitmap") }
+
+        // Then
+        assertEquals("onPrintResult code 1: fake print error", failure.message)
+        verify(exactly = 1) { errorLogger.logNonFatal(failure, "SmartPosPrinterService.printBitmap") }
     }
 
     @Test
-    fun `if printer raises an exception should throw SmartPosPrintingFailure and log it`() = runTest {
+    fun `if printer raises an exception should log and throw SmartPosPrintingFailure with its code and message`() = runTest {
         // Given
-        val service = createService()
-        connectServiceWithPrinter(service)
+        givenServiceIsConnectedToPrinter()
         givenPrinterReadyAndCommitAnswers { callback -> callback.onRaiseException(-1, "fake raised error") }
-        every { errorLogger.logNonFatal(any<SmartPosPrintingFailure>(), "SmartPosPrinterService.printBitmap") } just runs
+        every { errorLogger.logNonFatal(any(), any()) } just runs
 
         // When
-        // Then
-        assertThrows<SmartPosPrintingFailure> {
+        val failure = assertThrows<SmartPosPrintingFailure> {
             service.printBitmap(fakeMapBitmap)
         }
-        verify(exactly = 1) { errorLogger.logNonFatal(any<SmartPosPrintingFailure>(), "SmartPosPrinterService.printBitmap") }
+
+        // Then
+        assertEquals("onRaiseException code -1: fake raised error", failure.message)
+        verify(exactly = 1) { errorLogger.logNonFatal(failure, "SmartPosPrinterService.printBitmap") }
     }
 
     @Test
     fun `if printer call throws RemoteException should log it and throw SmartPosPrintingFailure`() = runTest {
         // Given
-        val service = createService()
-        connectServiceWithPrinter(service)
-        val fakeException = RemoteException()
-        every { fakeSunmiPrinterService.updatePrinterState() } throws fakeException
+        givenServiceIsConnectedToPrinter()
+        every { fakeSunmiPrinterService.updatePrinterState() } throws RemoteException()
+        every { errorLogger.logNonFatal(any(), any()) } just runs
+
+        // When
+        val failure = assertThrows<SmartPosPrintingFailure> {
+            service.printBitmap(fakeMapBitmap)
+        }
+
+        // Then
+        assertEquals(R.string.smart_pos_printing_failure, failure.messageToBeDisplayedToUserId)
         // Coroutines may recover the stack trace by copying the exception when it leaves withContext, so match by type
-        every { errorLogger.logNonFatal(any<RemoteException>(), "SmartPosPrinterService.printBitmap") } just runs
-
-        // When
-        // Then
-        assertThrows<SmartPosPrintingFailure> {
-            service.printBitmap(fakeMapBitmap)
-        }
-        verify(exactly = 1) { errorLogger.logNonFatal(any<RemoteException>(), "SmartPosPrinterService.printBitmap") }
+        verify(exactly = 1) { errorLogger.logNonFatal(ofType<RemoteException>(), "SmartPosPrinterService.printBitmap") }
     }
 
     @Test
-    fun `if printer never answers should throw SmartPosPrintingFailure after the timeout and log it`() = runTest {
+    fun `if an unexpected exception is thrown after entering the buffer should log it and throw SmartPosPrintingFailure with its message`() = runTest {
         // Given
-        val service = createService()
-        connectServiceWithPrinter(service)
+        val fakeErrorMessage = "fake print command error"
+        givenServiceIsConnectedToPrinter()
         givenPrinterReadyAndCommitAnswers { }
-        every { errorLogger.logNonFatal(any<SmartPosPrintingFailure>(), "SmartPosPrinterService.printBitmap") } just runs
+        every { fakeSunmiPrinterService.printBitmap(fakeMapBitmap, null) } throws IllegalStateException(fakeErrorMessage)
+        every { errorLogger.logNonFatal(any(), any()) } just runs
 
         // When
-        // Then
-        assertThrows<SmartPosPrintingFailure> {
+        val failure = assertThrows<SmartPosPrintingFailure> {
             service.printBitmap(fakeMapBitmap)
         }
-        verify(exactly = 1) { errorLogger.logNonFatal(any<SmartPosPrintingFailure>(), "SmartPosPrinterService.printBitmap") }
+
+        // Then
+        assertEquals(fakeErrorMessage, failure.message)
+        verify(exactly = 0) { fakeSunmiPrinterService.exitPrinterBufferWithCallback(any(), any()) }
+        verify(exactly = 1) { errorLogger.logNonFatal(ofType<IllegalStateException>(), "SmartPosPrinterService.printBitmap") }
     }
 
     @Test
-    fun `paperWidthPixels should be the 384 dots of the 58 mm paper`() = runTest {
+    fun `if printer never answers should log and throw SmartPosPrintingFailure after 30 seconds`() = runTest {
         // Given
-        val service = createService()
+        givenServiceIsConnectedToPrinter()
+        givenPrinterReadyAndCommitAnswers { }
+        every { errorLogger.logNonFatal(any(), any()) } just runs
+
+        // When
+        val failure = assertThrows<SmartPosPrintingFailure> {
+            service.printBitmap(fakeMapBitmap)
+        }
 
         // Then
-        assertEquals(384, service.paperWidthPixels)
+        assertEquals("The printer did not answer in 30000 ms", failure.message)
+        assertEquals(30_000L, currentTime)
+        verify(exactly = 1) { errorLogger.logNonFatal(failure, "SmartPosPrinterService.printBitmap") }
     }
+
+    @Test
+    fun `if the coroutine is cancelled while waiting for the print result should be cancelled and not log`() = runTest {
+        // Given
+        givenServiceIsConnectedToPrinter()
+        givenPrinterReadyAndCommitAnswers { }
+        val job = launch { service.printBitmap(fakeMapBitmap) }
+        runCurrent()
+
+        // When
+        job.cancel()
+        job.join()
+
+        // Then
+        assertTrue(job.isCancelled)
+        verify(exactly = 1) { fakeSunmiPrinterService.exitPrinterBufferWithCallback(true, any()) }
+        verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
+    }
+
+    // endregion
 }

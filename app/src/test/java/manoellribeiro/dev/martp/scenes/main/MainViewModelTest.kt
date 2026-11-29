@@ -1,5 +1,6 @@
 package manoellribeiro.dev.martp.scenes.main
 
+import androidx.lifecycle.viewModelScope
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -8,7 +9,9 @@ import io.mockk.mockk
 import io.mockk.runs
 import io.mockk.verify
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.toList
@@ -48,6 +51,7 @@ class MainViewModelTest {
     private lateinit var viewModel: MainViewModel
     private lateinit var repository: MartpRepository
     private lateinit var mapArtPrinterService: MapArtPrinterService
+    private lateinit var applicationScope: TestScope
     private lateinit var fakeUserMapArtsChannel: Channel<List<MapArtEntity>>
 
     @BeforeEach
@@ -61,11 +65,12 @@ class MainViewModelTest {
         every { repository.observeUserMapArts() } returns fakeUserMapArtsChannel.receiveAsFlow()
 
         mapArtPrinterService = mockk()
+        applicationScope = TestScope()
 
         viewModel = MainViewModel(
             repository = repository,
             mapArtPrinterService = mapArtPrinterService,
-            applicationScope = TestScope()
+            applicationScope = applicationScope
         )
     }
 
@@ -1076,20 +1081,36 @@ class MainViewModelTest {
     // region connectToPrinter
 
     @Test
-    fun `connectToPrinter should ask the printer service to connect`() = runTest {
+    fun `if connectToPrinter is called should ask the printer service to connect`() = runTest {
         // Given
         coEvery { mapArtPrinterService.connect() } returns true
-        val viewModelWithTestApplicationScope = MainViewModel(
-            repository = repository,
-            mapArtPrinterService = mapArtPrinterService,
-            applicationScope = backgroundScope
-        )
 
         // When
-        viewModelWithTestApplicationScope.connectToPrinter()
-        runCurrent()
+        viewModel.connectToPrinter()
+        advanceUntilIdle()
 
         // Then
+        coVerify(exactly = 1) { mapArtPrinterService.connect() }
+    }
+
+    @Test
+    fun `if the view model scope is cancelled while the printer is connecting should finish the connection`() = runTest {
+        // Given
+        var isConnectionFinished = false
+        coEvery { mapArtPrinterService.connect() } coAnswers {
+            delay(1000)
+            isConnectionFinished = true
+            true
+        }
+        viewModel.connectToPrinter()
+        runCurrent()
+
+        // When
+        viewModel.viewModelScope.cancel()
+        advanceUntilIdle()
+
+        // Then
+        assertTrue(isConnectionFinished)
         coVerify(exactly = 1) { mapArtPrinterService.connect() }
     }
 

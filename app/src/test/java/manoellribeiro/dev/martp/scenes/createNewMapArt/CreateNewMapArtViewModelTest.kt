@@ -381,6 +381,9 @@ class CreateNewMapArtViewModelTest {
         )
         assertEquals(fakePrintableWidth, imageDownloadedState.canvasWidth)
         assertEquals(fakePrintableWidth, imageDownloadedState.canvasHeight)
+        assertEquals(SketchArtType.PRINTABLE_MAP, imageDownloadedState.sketchArtType)
+        assertNull(imageDownloadedState.colorPalette)
+        coVerify(exactly = 0) { repository.getSelectedColorPalette() }
     }
 
     @Test
@@ -1230,6 +1233,99 @@ class CreateNewMapArtViewModelTest {
         assertInstanceOf(CreateNewMapArtUiState.PrintError::class.java, states[2])
         assertSame(CreateNewMapArtUiState.ActionButtonLoading, states[3])
         assertSame(CreateNewMapArtUiState.PrintFinished, states[4])
+        coVerify(exactly = 2) { printerService.printBitmap(fakeBitmap) }
+    }
+
+    @Test
+    fun `if connecting to the printer throws a Failure should emit PrintError ui state with it and not print`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        val fakeFailure = mockk<Failure>()
+        coEvery { printerService.connect() } throws fakeFailure
+        val states = collectStates()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(3, states.size)
+        assertSame(CreateNewMapArtUiState.ActionButtonLoading, states[1])
+        val printErrorState = assertInstanceOf(CreateNewMapArtUiState.PrintError::class.java, states[2])
+        assertSame(fakeFailure, printErrorState.failure)
+        coVerify(exactly = 0) { printerService.printBitmap(any()) }
+        verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
+    }
+
+    @Test
+    fun `if connecting to the printer throws an exception that is not a Failure should log it, emit PrintError ui state with UnknownErrorFailure and not print`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        val fakeErrorMessage = "fake bind permission error"
+        val fakeException = SecurityException(fakeErrorMessage)
+        coEvery { printerService.connect() } throws fakeException
+        every { errorLogger.logNonFatal(any(), any()) } just runs
+        val states = collectStates()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(3, states.size)
+        val printErrorState = assertInstanceOf(CreateNewMapArtUiState.PrintError::class.java, states[2])
+        val failure = assertInstanceOf(UnknownErrorFailure::class.java, printErrorState.failure)
+        assertEquals(fakeErrorMessage, failure.message)
+        coVerify(exactly = 0) { printerService.printBitmap(any()) }
+        verify(exactly = 1) { errorLogger.logNonFatal(fakeException, "CreateNewMapArtViewModel.printArt") }
+    }
+
+    @Test
+    fun `if printing the art is cancelled should not emit PrintError ui state and not log it`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        coEvery { printerService.connect() } returns true
+        coEvery { printerService.printBitmap(fakeBitmap) } throws CancellationException("fake print cancellation")
+        val states = collectStates()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(
+            listOf(CreateNewMapArtUiState.Idle, CreateNewMapArtUiState.ActionButtonLoading),
+            states
+        )
+        coVerify(exactly = 1) { printerService.printBitmap(fakeBitmap) }
+        verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
+    }
+
+    @Test
+    fun `if printArt is called again after PrintFinished should print again`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        coEvery { printerService.connect() } returns true
+        coEvery { printerService.printBitmap(fakeBitmap) } just runs
+        val states = collectStates()
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(
+            listOf(
+                CreateNewMapArtUiState.Idle,
+                CreateNewMapArtUiState.ActionButtonLoading,
+                CreateNewMapArtUiState.PrintFinished,
+                CreateNewMapArtUiState.ActionButtonLoading,
+                CreateNewMapArtUiState.PrintFinished
+            ),
+            states
+        )
         coVerify(exactly = 2) { printerService.printBitmap(fakeBitmap) }
     }
 

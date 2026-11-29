@@ -11,6 +11,8 @@ sealed interface CreateNewMapArtUiState {
     object Idle: CreateNewMapArtUiState
     data class Loading(val loadingMessageId: Int): CreateNewMapArtUiState
     object ActionButtonLoading: CreateNewMapArtUiState
+    object PrintFinished: CreateNewMapArtUiState
+    class PrintError(val failure: Failure): CreateNewMapArtUiState
     class Error(val failure: Failure): CreateNewMapArtUiState
     class ImageDownloaded(
         val staticMapImagePath: String,
@@ -19,6 +21,8 @@ sealed interface CreateNewMapArtUiState {
         val latitude: Double,
         val longitude: Double,
         val colorPalette: ColorPaletteEntity?,
-        val user: UserInfoEntity
+        val user: UserInfoEntity,
+        val canvasWidth: Int,
+        val canvasHeight: Int
     ): CreateNewMapArtUiState
 }

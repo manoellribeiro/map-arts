@@ -1,5 +1,6 @@
 package manoellribeiro.dev.martp.scenes.createNewMapArt
 
+import android.graphics.Bitmap
 import android.location.Address
 import android.location.Location
 import io.mockk.coEvery
@@ -28,6 +29,7 @@ import manoellribeiro.dev.martp.core.data.local.entities.UserInfoEntity
 import manoellribeiro.dev.martp.core.data.network.martp.models.RemoteReversedAddress
 import manoellribeiro.dev.martp.core.data.repositories.MartpRepository
 import manoellribeiro.dev.martp.core.logging.ErrorLogger
+import manoellribeiro.dev.martp.core.models.failures.Failure
 import manoellribeiro.dev.martp.core.models.failures.LocalStorageErrorFailure
 import manoellribeiro.dev.martp.core.models.failures.LocationPermissionNotGrantedFailure
 import manoellribeiro.dev.martp.core.models.failures.MapboxApiErrorFailure
@@ -38,6 +40,7 @@ import manoellribeiro.dev.martp.core.models.SketchArtType
 import manoellribeiro.dev.martp.core.services.GenerateAIContentService
 import manoellribeiro.dev.martp.core.services.GetAddressService
 import manoellribeiro.dev.martp.core.services.LocationService
+import manoellribeiro.dev.martp.core.services.MapArtPrinterService
 import manoellribeiro.dev.martp.core.utils.PromptGenerator
 import manoellribeiro.dev.martp.infra.MainDispatcherExtension
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -62,6 +65,7 @@ class CreateNewMapArtViewModelTest {
     private lateinit var generateAIContentService: GenerateAIContentService
     private lateinit var promptGenerator: PromptGenerator
     private lateinit var errorLogger: ErrorLogger
+    private lateinit var printerService: MapArtPrinterService
     private lateinit var viewModel: CreateNewMapArtViewModel
 
     // 2 * MartpSketch.frameThickness (30) + 2 * MartpSketch.framePadding (30)
@@ -76,6 +80,7 @@ class CreateNewMapArtViewModelTest {
         generateAIContentService = mockk()
         promptGenerator = mockk()
         errorLogger = mockk()
+        printerService = mockk()
 
         // Create the class under test
         viewModel = CreateNewMapArtViewModel(
@@ -84,7 +89,8 @@ class CreateNewMapArtViewModelTest {
             getAddressService = getAddressService,
             generateAIContentService = generateAIContentService,
             promptGenerator = promptGenerator,
-            errorLogger = errorLogger
+            errorLogger = errorLogger,
+            printerService = printerService
         )
     }
 
@@ -203,6 +209,8 @@ class CreateNewMapArtViewModelTest {
         assertEquals(fakeLatitude, imageDownloadedState.latitude)
         assertEquals(fakeLongitude, imageDownloadedState.longitude)
         assertEquals(fakeUserInfo, imageDownloadedState.user)
+        assertEquals(1000, imageDownloadedState.canvasWidth)
+        assertEquals(1000, imageDownloadedState.canvasHeight)
         coVerify(exactly = 1) { repository.fetchCurrentUserInfo() }
     }
 
@@ -324,6 +332,106 @@ class CreateNewMapArtViewModelTest {
                 dir = fakeDirectory
             )
         }
+    }
+
+    @Test
+    fun `if the art style is PRINTABLE_MAP and the printer is available should fetch a square map with the printer width and no frame`() = runTest {
+        // Given
+        val fakeDirectory = File("fake-printable-directory")
+        val fakeLatitude = -12.9714
+        val fakeLongitude = -38.5014
+        val fakePrintableWidth = 384
+        coEvery { repository.getArtStylePreference() } returns SketchArtType.PRINTABLE_MAP
+        coEvery { locationService.getCurrentLocation() } returns createFakeLocation(fakeLatitude, fakeLongitude)
+        coEvery { repository.fetchCurrentUserInfo() } returns createFakeUserInfo()
+        coEvery { getAddressService.getAddress(any(), any()) } returns createFakeAddress(
+            thoroughfare = "Fake Printable Street",
+            locality = "Fake City",
+            countryName = "Fake Country"
+        )
+        coEvery {
+            repository.fetchStaticMapImage(any(), any(), any(), any(), any(), any())
+        } returns "fake-printable-directory/image.png"
+        every { printerService.isAvailable } returns true
+        every { printerService.printableWidthPixels } returns fakePrintableWidth
+        val states = collectStates()
+
+        // When
+        viewModel.startToGenerateMapArt(
+            directory = fakeDirectory,
+            canvasToDrawArtWidth = 1000,
+            canvasToDrawArtHeight = 900
+        )
+        advanceUntilIdle()
+
+        // Then
+        coVerify(exactly = 1) {
+            repository.fetchStaticMapImage(
+                sketchArtType = SketchArtType.PRINTABLE_MAP,
+                latitude = fakeLatitude,
+                longitude = fakeLongitude,
+                mapWidth = fakePrintableWidth,
+                mapHeight = fakePrintableWidth,
+                dir = fakeDirectory
+            )
+        }
+        val imageDownloadedState = assertInstanceOf(
+            CreateNewMapArtUiState.ImageDownloaded::class.java,
+            states.last()
+        )
+        assertEquals(fakePrintableWidth, imageDownloadedState.canvasWidth)
+        assertEquals(fakePrintableWidth, imageDownloadedState.canvasHeight)
+        assertEquals(SketchArtType.PRINTABLE_MAP, imageDownloadedState.sketchArtType)
+        assertNull(imageDownloadedState.colorPalette)
+        coVerify(exactly = 0) { repository.getSelectedColorPalette() }
+    }
+
+    @Test
+    fun `if the art style is PRINTABLE_MAP and the printer is not available should fetch the map with the canvas size minus the frame`() = runTest {
+        // Given
+        val fakeDirectory = File("fake-unavailable-printer-directory")
+        val fakeLatitude = -12.9714
+        val fakeLongitude = -38.5014
+        coEvery { repository.getArtStylePreference() } returns SketchArtType.PRINTABLE_MAP
+        coEvery { locationService.getCurrentLocation() } returns createFakeLocation(fakeLatitude, fakeLongitude)
+        coEvery { repository.fetchCurrentUserInfo() } returns createFakeUserInfo()
+        coEvery { getAddressService.getAddress(any(), any()) } returns createFakeAddress(
+            thoroughfare = "Fake Unavailable Street",
+            locality = "Fake City",
+            countryName = "Fake Country"
+        )
+        coEvery {
+            repository.fetchStaticMapImage(any(), any(), any(), any(), any(), any())
+        } returns "fake-unavailable-printer-directory/image.png"
+        every { printerService.isAvailable } returns false
+        val states = collectStates()
+
+        // When
+        viewModel.startToGenerateMapArt(
+            directory = fakeDirectory,
+            canvasToDrawArtWidth = 1000,
+            canvasToDrawArtHeight = 900
+        )
+        advanceUntilIdle()
+
+        // Then
+        coVerify(exactly = 1) {
+            repository.fetchStaticMapImage(
+                sketchArtType = SketchArtType.PRINTABLE_MAP,
+                latitude = fakeLatitude,
+                longitude = fakeLongitude,
+                mapWidth = 1000 - fakeFrameSize,
+                mapHeight = 900 - fakeFrameSize,
+                dir = fakeDirectory
+            )
+        }
+        verify(exactly = 0) { printerService.printableWidthPixels }
+        val imageDownloadedState = assertInstanceOf(
+            CreateNewMapArtUiState.ImageDownloaded::class.java,
+            states.last()
+        )
+        assertEquals(1000, imageDownloadedState.canvasWidth)
+        assertEquals(900, imageDownloadedState.canvasHeight)
     }
 
     @Test
@@ -993,6 +1101,232 @@ class CreateNewMapArtViewModelTest {
             states[3]
         )
         assertEquals(fakeLastStaticImagePath, imageDownloadedState.staticMapImagePath)
+    }
+
+    // endregion
+
+    // region printArt
+
+    @Test
+    fun `if the printer prints the art should emit ActionButtonLoading then PrintFinished ui state`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        coEvery { printerService.connect() } returns true
+        coEvery { printerService.printBitmap(fakeBitmap) } just runs
+        val states = collectStates()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(
+            listOf(
+                CreateNewMapArtUiState.Idle,
+                CreateNewMapArtUiState.ActionButtonLoading,
+                CreateNewMapArtUiState.PrintFinished
+            ),
+            states
+        )
+        coVerify(exactly = 1) { printerService.connect() }
+        coVerify(exactly = 1) { printerService.printBitmap(fakeBitmap) }
+        coVerifyOrder {
+            printerService.connect()
+            printerService.printBitmap(fakeBitmap)
+        }
+    }
+
+    @Test
+    fun `if the printer does not connect and throws a Failure should emit PrintError ui state with it and not log it`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        val fakeFailure = mockk<Failure>()
+        coEvery { printerService.connect() } returns false
+        coEvery { printerService.printBitmap(fakeBitmap) } throws fakeFailure
+        val states = collectStates()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(3, states.size)
+        assertSame(CreateNewMapArtUiState.Idle, states[0])
+        assertSame(CreateNewMapArtUiState.ActionButtonLoading, states[1])
+        val printErrorState = assertInstanceOf(CreateNewMapArtUiState.PrintError::class.java, states[2])
+        assertSame(fakeFailure, printErrorState.failure)
+        coVerify(exactly = 1) { printerService.printBitmap(fakeBitmap) }
+        verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
+    }
+
+    @Test
+    fun `if the printer throws an exception that is not a Failure should log it and emit PrintError ui state with UnknownErrorFailure`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        val fakeErrorMessage = "fake print error"
+        val fakeException = IllegalStateException(fakeErrorMessage)
+        coEvery { printerService.connect() } returns true
+        coEvery { printerService.printBitmap(fakeBitmap) } throws fakeException
+        every { errorLogger.logNonFatal(any(), any()) } just runs
+        val states = collectStates()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(3, states.size)
+        assertSame(CreateNewMapArtUiState.ActionButtonLoading, states[1])
+        val printErrorState = assertInstanceOf(CreateNewMapArtUiState.PrintError::class.java, states[2])
+        val failure = assertInstanceOf(UnknownErrorFailure::class.java, printErrorState.failure)
+        assertEquals(fakeErrorMessage, failure.message)
+        verify(exactly = 1) { errorLogger.logNonFatal(fakeException, "CreateNewMapArtViewModel.printArt") }
+    }
+
+    @Test
+    fun `if printArt is called again while the first print is running should print only once`() = runTest {
+        // Given
+        val fakeFirstBitmap = mockk<Bitmap>()
+        val fakeSecondBitmap = mockk<Bitmap>()
+        coEvery { printerService.connect() } returns true
+        coEvery { printerService.printBitmap(fakeFirstBitmap) } coAnswers { delay(1000) }
+        val states = collectStates()
+
+        // When
+        viewModel.printArt(fakeFirstBitmap)
+        advanceTimeBy(500)
+        viewModel.printArt(fakeSecondBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(
+            listOf(
+                CreateNewMapArtUiState.Idle,
+                CreateNewMapArtUiState.ActionButtonLoading,
+                CreateNewMapArtUiState.PrintFinished
+            ),
+            states
+        )
+        coVerify(exactly = 1) { printerService.printBitmap(fakeFirstBitmap) }
+        coVerify(exactly = 0) { printerService.printBitmap(fakeSecondBitmap) }
+    }
+
+    @Test
+    fun `if printArt is called again after a PrintError should emit ActionButtonLoading again then PrintFinished ui state`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        val fakeFailure = mockk<Failure>()
+        coEvery { printerService.connect() } returns true
+        coEvery { printerService.printBitmap(fakeBitmap) } throws fakeFailure
+        val states = collectStates()
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+        coEvery { printerService.printBitmap(fakeBitmap) } just runs
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(5, states.size)
+        assertSame(CreateNewMapArtUiState.ActionButtonLoading, states[1])
+        assertInstanceOf(CreateNewMapArtUiState.PrintError::class.java, states[2])
+        assertSame(CreateNewMapArtUiState.ActionButtonLoading, states[3])
+        assertSame(CreateNewMapArtUiState.PrintFinished, states[4])
+        coVerify(exactly = 2) { printerService.printBitmap(fakeBitmap) }
+    }
+
+    @Test
+    fun `if connecting to the printer throws a Failure should emit PrintError ui state with it and not print`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        val fakeFailure = mockk<Failure>()
+        coEvery { printerService.connect() } throws fakeFailure
+        val states = collectStates()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(3, states.size)
+        assertSame(CreateNewMapArtUiState.ActionButtonLoading, states[1])
+        val printErrorState = assertInstanceOf(CreateNewMapArtUiState.PrintError::class.java, states[2])
+        assertSame(fakeFailure, printErrorState.failure)
+        coVerify(exactly = 0) { printerService.printBitmap(any()) }
+        verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
+    }
+
+    @Test
+    fun `if connecting to the printer throws an exception that is not a Failure should log it, emit PrintError ui state with UnknownErrorFailure and not print`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        val fakeErrorMessage = "fake bind permission error"
+        val fakeException = SecurityException(fakeErrorMessage)
+        coEvery { printerService.connect() } throws fakeException
+        every { errorLogger.logNonFatal(any(), any()) } just runs
+        val states = collectStates()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(3, states.size)
+        val printErrorState = assertInstanceOf(CreateNewMapArtUiState.PrintError::class.java, states[2])
+        val failure = assertInstanceOf(UnknownErrorFailure::class.java, printErrorState.failure)
+        assertEquals(fakeErrorMessage, failure.message)
+        coVerify(exactly = 0) { printerService.printBitmap(any()) }
+        verify(exactly = 1) { errorLogger.logNonFatal(fakeException, "CreateNewMapArtViewModel.printArt") }
+    }
+
+    @Test
+    fun `if printing the art is cancelled should not emit PrintError ui state and not log it`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        coEvery { printerService.connect() } returns true
+        coEvery { printerService.printBitmap(fakeBitmap) } throws CancellationException("fake print cancellation")
+        val states = collectStates()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(
+            listOf(CreateNewMapArtUiState.Idle, CreateNewMapArtUiState.ActionButtonLoading),
+            states
+        )
+        coVerify(exactly = 1) { printerService.printBitmap(fakeBitmap) }
+        verify(exactly = 0) { errorLogger.logNonFatal(any(), any()) }
+    }
+
+    @Test
+    fun `if printArt is called again after PrintFinished should print again`() = runTest {
+        // Given
+        val fakeBitmap = mockk<Bitmap>()
+        coEvery { printerService.connect() } returns true
+        coEvery { printerService.printBitmap(fakeBitmap) } just runs
+        val states = collectStates()
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // When
+        viewModel.printArt(fakeBitmap)
+        advanceUntilIdle()
+
+        // Then
+        assertEquals(
+            listOf(
+                CreateNewMapArtUiState.Idle,
+                CreateNewMapArtUiState.ActionButtonLoading,
+                CreateNewMapArtUiState.PrintFinished,
+                CreateNewMapArtUiState.ActionButtonLoading,
+                CreateNewMapArtUiState.PrintFinished
+            ),
+            states
+        )
+        coVerify(exactly = 2) { printerService.printBitmap(fakeBitmap) }
     }
 
     // endregion

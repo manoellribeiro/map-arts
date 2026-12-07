@@ -1,4 +1,9 @@
-![Martp - ShowCase](https://github.com/user-attachments/assets/1380ef12-c2cb-40a1-9a71-c19a87ddea38)
+<p align="center">
+  <img src="previews/art-colorful-map.png" width="24%" alt="Colorful Map art"/>
+  <img src="previews/edit.png" width="24%" alt="Art settings"/>
+  <img src="previews/gallery.png" width="24%" alt="Gallery"/>
+  <img src="previews/profile.png" width="24%" alt="Profile and Digital Exhibition"/>
+</p>
 
 <h1 align="center">Martp</h1>
 
@@ -15,7 +20,7 @@
   <p align="center">
     Generate amazing interactive arts using geolocation
     <br />
-    <a href="https://play.google.com/store/apps/details?id=manoellribeiro.dev.martp"><strong>Download at Play Store</strong></a>
+    <a href="https://play.google.com/store/apps/details?id=manoellribeiro.dev.martp"><img src="https://upload.wikimedia.org/wikipedia/commons/7/78/Google_Play_Store_badge_EN.svg" width="180" alt="Get it on Google Play"/></a>
     <br />
   </p>
 </div>
@@ -23,37 +28,13 @@
 > [!NOTE]
 > Every art created on Martp can join the **Digital Exhibition**, a shared gallery where everyone can explore arts created from all around the world. Visit it at [martp.app/exhibition](https://martp.app/exhibition).
 
-## Screenshots
-
-<p align="center">
-  <img src="previews/art-colorful-map.png" width="24%" alt="Colorful Map art"/>
-  <img src="previews/art-pointillism.png" width="24%" alt="Pointillism art"/>
-  <img src="previews/art-classic.png" width="24%" alt="Classic art"/>
-  <img src="previews/success.png" width="24%" alt="Art saved"/>
-</p>
-<p align="center">
-  <img src="previews/edit.png" width="24%" alt="Art settings"/>
-  <img src="previews/gallery.png" width="24%" alt="Gallery"/>
-  <img src="previews/profile.png" width="24%" alt="Profile and Digital Exhibition"/>
-  <img src="previews/about.png" width="24%" alt="About"/>
-</p>
-
-<details>
-<summary><b>Onboarding</b></summary>
-<p align="center">
-  <img src="previews/onboarding-1.png" width="24%" alt="Onboarding step 1"/>
-  <img src="previews/onboarding-2.png" width="24%" alt="Onboarding step 2"/>
-  <img src="previews/onboarding-3.png" width="24%" alt="Onboarding step 3"/>
-</p>
-</details>
-
-### Printing on a Sunmi POS
+## Printing on a Sunmi POS
 
 The `posPrinterApp` build runs on Sunmi POS devices and adds a black and white **Printable Map** style. With that style, the "Save art" button becomes a **Print** button that prints the art, with its location and date, on the device's thermal printer.
 
 <p align="center">
-  <img src="previews/pos-printing.jpg" height="420" alt="Martp printing a map art on a Sunmi POS"/>
-  <img src="previews/pos-printed-arts.jpg" height="420" alt="Two map arts printed on receipt paper"/>
+  <img src="previews/pos-printing.jpg" height="360" alt="Martp printing a map art on a Sunmi POS"/>
+  <img src="previews/pos-printed-arts.jpg" height="360" alt="Two map arts printed on receipt paper"/>
 </p>
 
 ## About The Project
@@ -72,12 +53,6 @@ Martp is an interactive art generator that uses geolocation as a user interactio
 * Sign your arts with an optional username and send them to the Digital Exhibition.
 * Available in English, Portuguese, Spanish, French and German.
 * Print your arts on a Sunmi POS device with its built-in thermal printer.
-
-## Download
-
-Download the app at the [Google Play Store](https://play.google.com/store/apps/details?id=manoellribeiro.dev.martp).
-
-<a href="https://play.google.com/store/apps/details?id=manoellribeiro.dev.martp"><img src="https://upload.wikimedia.org/wikipedia/commons/7/78/Google_Play_Store_badge_EN.svg" width="20%" alt="Get it on Google Play"/></a>
 
 ## Tech stack & Open-source libraries
 

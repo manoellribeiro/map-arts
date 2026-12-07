@@ -28,15 +28,6 @@
 > [!NOTE]
 > Every art created on Martp can join the **Digital Exhibition**, a shared gallery where everyone can explore arts created from all around the world. Visit it at [martp.app/exhibition](https://martp.app/exhibition).
 
-## Printing on a Sunmi POS
-
-The `posPrinterApp` build runs on Sunmi POS devices and adds a black and white **Printable Map** style. With that style, the "Save art" button becomes a **Print** button that prints the art, with its location and date, on the device's thermal printer.
-
-<p align="center">
-  <img src="previews/pos-printing.jpg" height="360" alt="Martp printing a map art on a Sunmi POS"/>
-  <img src="previews/pos-printed-arts.jpg" height="360" alt="Two map arts printed on receipt paper"/>
-</p>
-
 ## About The Project
 
 Martp is an interactive art generator that uses geolocation as a user interaction interface. It is an open-source and educational project developed at the Federal University of Bahia by student Manoel Ribeiro. To learn more about the project, you can contact me on [LinkedIn](https://www.linkedin.com/in/manoellribeiro/), visit my GitHub, or check out the project repository.
@@ -53,6 +44,15 @@ Martp is an interactive art generator that uses geolocation as a user interactio
 * Sign your arts with an optional username and send them to the Digital Exhibition.
 * Available in English, Portuguese, Spanish, French and German.
 * Print your arts on a Sunmi POS device with its built-in thermal printer.
+
+## Printing on a Sunmi POS
+
+The `posPrinterApp` build runs on Sunmi POS devices and adds a black and white **Printable Map** style. With that style, the "Save art" button becomes a **Print** button that prints the art, with its location and date, on the device's thermal printer.
+
+<p align="center">
+  <img src="previews/pos-printing.jpg" height="360" alt="Martp printing a map art on a Sunmi POS"/>
+  <img src="previews/pos-printed-arts.jpg" height="360" alt="Two map arts printed on receipt paper"/>
+</p>
 
 ## Tech stack & Open-source libraries
 
@@ -201,11 +201,6 @@ Contributions are what make the open source community such an amazing place to l
 4. Commit your Changes `git commit -m 'feat: add some amazing new feature'`
 5. Push to the Branch `git push origin feat/newFeature`
 6. Open a Pull Request
-
-## Find this repository useful? :heart:
-
-Support it by joining the __[stargazers](https://github.com/manoellribeiro/map-arts/stargazers)__ for this repository. :star: <br>
-Also, __[follow me](https://github.com/manoellribeiro)__ on GitHub for my next creations! 🤩
 
 <!-- LICENSE -->
 ## License
